@@ -1,113 +1,116 @@
 # FreeRDP: A Remote Desktop Protocol Implementation
 
-FreeRDP is a free implementation of the Remote Desktop Protocol (RDP), released under the Apache license.
-Enjoy the freedom of using your software wherever you want, the way you want it, in a world where
-interoperability can finally liberate your computing experience.
+## What's New in This Fork
 
-## Datiscum VAAPI/XShm Optimization Notes (new111)
+### Dynamic Mode Switching Support
 
-This fork contains an optimized X11 AVC420/VAAPI output path and audio synchronization changes.
-The graphics path keeps FreeRDP in control of the image flow while avoiding the expensive old
-hardware-download and color-conversion path where possible.
+The FreeRDP RDPGFX client, including `xfreerdp`, supports server-driven switching between regular
+desktop updates and video updates in the same session. The shared graphics pipeline handles each
+update according to its codec, without a reconnect. The server decides when to switch. The client
+must negotiate support for the codecs in use, but there is no separate X11 or `xfreerdp` toggle
+for switching.
 
-The optimized graphics path is:
+To observe the updates on the client, use `/log-level:DEBUG` and look for `Got GFX RDPGFX_CODECID_...`
+in the RDPGFX log.
+
+### AV1 Decoding
+
+AV1 requires a server that negotiates the FreeRDP AV1 extension for RDPGFX (`FRDP_1`). These
+`xfreerdp` options control which AV1 profiles the client advertises:
+
+| Client option | AV1 profile |
+| --- | --- |
+| `/gfx:av1:on` or `/gfx:av1:i420` | 4:2:0 (profile 0), the default when AV1 is enabled |
+| `/gfx:av1:i444` | Also allows 4:4:4 (profile 1) |
+| `/gfx:av1:off` | Disables AV1 |
+
+With `WITH_LIBVA_AV1_DECODE=ON`, FreeRDP can decode supported 8-bit 4:2:0 AV1 streams using VA-API.
+If hardware decoding is unavailable or unsupported, it falls back to the software decoder built
+into the client (libaom or dav1d). The I444 software path includes a corrected SIMD colour
+conversion. Current VA-API AV1 decoding still transfers the decoded image back to system memory;
+it does not use the AVC420 VPP path below.
+
+FreeRDP uses the region rectangles carried with incoming AV1 updates to mark the affected parts of
+the surface for redraw. Encoding those updates and detecting changes during capture are server-side
+responsibilities.
+
+### X11 AVC420 Acceleration
+
+For eligible AVC420 updates in `xfreerdp`, the optimized path is:
 
 ```text
 H.264/AVC420 -> VAAPI Decode -> VAAPI VPP -> USER_PTR RGB32 -> GDI/XShm -> XShmPutImage
 ```
 
-This is not a direct `vaPutSurface`, EGL, or DMABUF render path into the X11 window. A fully
-GPU-direct presenter would theoretically be another possible optimization, but it only partially
-fits the current FreeRDP architecture. FreeRDP normally controls the image flow through
-`SurfaceCommand`, dirty regions, `OutputUpdate`, SmartSizing, RemoteApp, and X11 window handling.
-The current approach deliberately remains inside the normal FreeRDP output model and is therefore
-more compatible with the existing graphics pipeline.
+This avoids the usual decoded YUV download and CPU colour conversion for eligible AVC420 updates.
+FreeRDP still manages surfaces, dirty regions, and X11 output; this is not direct window rendering
+via `vaPutSurface`, EGL, or DMA-BUF.
 
-### Test System
+Use `/gfx:avc420 /gdi:hw /bpp:32` to try the optimized AVC420 path. SmartSizing,
+MultiTouchGestures, and RemoteApp are not eligible for that path. Unsupported updates use the
+normal FreeRDP graphics path. Software GDI remains supported without accessing X11 VA-API surface
+fields during repaint.
 
-The following measurements were taken on this system:
+### Audio Playback
 
-```text
-lscpu
-Architecture:                x86_64
-CPU op-mode(s):              32-bit, 64-bit
-Address sizes:               39 bits physical, 48 bits virtual
-Byte Order:                  Little Endian
-CPU(s):                      4
-On-line CPU(s) list:         0-3
-Vendor ID:                   GenuineIntel
-Model name:                  Intel(R) N100
+The native audio path uses libopus for Opus and FAAD2 for AAC playback when built with
+`WITH_DSP_FFMPEG=OFF`, `WITH_OPUS=ON`, and `WITH_FAAD2=ON`. Codec state is reset on format changes,
+and mono AAC is delivered as mono even when FAAD2 expands it to stereo. The playback queue avoids
+dropping blocks at up to 200 ms of projected backlog, drops only quiet blocks above 200 ms and up
+to 400 ms, and can drop any block above 400 ms to limit accumulated audio delay.
+
+Use `/sound:sys:pulse,format:0x704F,rate:48000` for Opus or `/sound:sys:pulse,format:0xA106` for
+AAC_MS. The server must offer the selected audio format.
+
+### X11 Build Options
+
+Relevant options for a client build with both accelerated graphics paths:
+
+```sh
+cmake -S . -B build -DWITH_X11=ON -DWITH_XSHM=ON \
+  -DWITH_FFMPEG=ON -DWITH_VIDEO_FFMPEG=ON -DWITH_FFMPEG_HWACCEL=ON -DWITH_VAAPI=ON \
+  -DWITH_GFX_AV1=ON -DWITH_LIBVA_AV1_DECODE=ON -DWITH_AOM=ON
 ```
 
-The resolution used during the test was `3440x1600` pixels.
+The optimized AVC420 path also needs `libva-x11` at build time. XShm requires MIT-SHM support in
+the X11 headers at build time and in the X server at runtime. `WITH_LIBVA_AV1_DECODE` enables
+decoding, not AV1 encoding. Use `xfreerdp /buildconfig` to check the resulting build.
 
-### Recommended Command Line
+### Verifying Hardware Acceleration
+
+Look for these log messages during a session:
+
+```text
+XShm runtime: enabled
+VAAPI VPP v41: ready source NV12/VAAPI -> USER_PTR RGB32
+Using VAAPI for accelerated AV1 decoding
+```
+
+The XShm message confirms that a shared-memory X11 image was created, not that hardware decoding
+is active. The VPP message indicates that the AVC420 target was prepared. The AV1 message announces
+decoder initialization; check for subsequent fallback messages before concluding that AV1 is
+running in hardware.
+
+## Historical AVC420 Benchmark (`new111`)
+
+The following 30-second `pidstat` measurements were taken on an Intel N100 (four logical CPUs) at
+`3440x1600`. They compare the original AVC420 X11 path with the optimized one in `xfreerdp_111`;
+they are not an AV1 or Dynamic Mode Switching benchmark. See the
+[original test report](https://github.com/FreeRDP/FreeRDP/issues/12841).
+
+| Build | Average process CPU |
+| --- | ---: |
+| Before optimization | 137.69% |
+| After optimization | 34.02% |
+
+That is about 75% less CPU for the measured workload. Here, 100% represents one logical CPU.
+
+<details>
+<summary>Test command and raw measurements</summary>
 
 ```sh
 xfreerdp /f +clipboard +grab-keyboard +async-channels +compression /compression-level:5 /multitransport /bpp:32 /gfx:avc420 /gdi:hw /sound:sys:pulse,format:0x704F,rate:48000
 ```
-
-Recommended graphics options:
-
-```text
-/gfx:avc420 /gdi:hw /bpp:32
-```
-
-These options are relevant for the optimized AVC420/VAAPI/X11 path.
-
-Recommended audio option:
-
-```text
-/sound:sys:pulse,format:0x704F,rate:48000
-```
-
-`0x704F` is OPUS. For this mode, xrdp had to be patched because the OPUS codec otherwise works
-incorrectly there.
-
-Alternative audio option:
-
-```text
-/sound:sys:pulse,format:0xA106
-```
-
-`0xA106` is AAC_MS. This works here without xrdp modifications.
-
-### Required Build Option
-
-`xfreerdp` must be built with XShm support enabled:
-
-```sh
-cmake -DWITH_XSHM=ON ...
-```
-
-### How To Verify The Optimized Graphics Path
-
-If the following log lines appear, the optimized graphics acceleration should be active:
-
-```text
-[xf_shm_create_surface_image]: XShm runtime: enabled version=1.2 sharedPixmaps=yes image=3440x1600 bpl=13760 size=22016000
-[com.freerdp.client.x11] - [xf_vaapi_vpp_prepare]: VAAPI VPP v41: ready source NV12/VAAPI -> USER_PTR RGB32
-```
-
-The first line confirms that MIT-SHM/XShm is active for X11 output. The second line confirms that
-the optimized VAAPI-VPP path is active.
-
-The following features must not be enabled for this optimized path:
-
-```text
-SmartSizing
-MultiTouchGestures
-RemoteApp
-```
-
-If SmartSizing or MultiTouchGestures are active, the client deliberately falls back to the normal
-FreeRDP path. In that case, display output still works, but not through the optimized VAAPI/XShm
-path.
-
-If messages such as `not suitable for custom path`, `falling back`, or
-`USER_PTR RGB32 target not available` appear, the optimized path is not running.
-
-### CPU Usage Comparison
 
 Note: The following `pidstat` output was generated on a system using a German locale.
 `Durchschn.` means `average`.
@@ -150,38 +153,15 @@ Durchschn.:   999         -      6478   19,23    3,30    0,00    5,26   22,53   
 Durchschn.:   999         -      6479   19,46    3,23    0,00    5,06   22,69     -  |__xfreerdp
 ```
 
-Summary based on `pidstat`:
+</details>
 
-| Build | CPU usage |
-| --- | ---: |
-| Before optimization | 137.69% |
-| After optimization | 34.02% |
+[Download the historical Debian 13 test build `xfreerdp_111`](https://datiscum.de/MyPubDownload/xfreerdp_111).
 
-The optimization reduced CPU usage from `137.69%` to `34.02%`. This corresponds to a reduction of
-approximately `75%`, or roughly `4x` lower CPU usage. In practice, this frees up around three
-quarters of the CPU capacity that was previously required for the same workload.
+## About FreeRDP
 
-### Audio Sync Optimization
-
-Audio playback has been optimized to prevent gradual drift between audio and video.
-Synchronization adjustments are now applied dynamically during quiet periods or pauses in the audio
-stream, helping maintain stable A/V sync without introducing unnecessary artifacts.
-
-### Static Test Build
-
-Debian 13 static test build download:
-
-[Download xfreerdp_111](https://datiscum.de/MyPubDownload/xfreerdp_111)
-
-If all dependencies are installed, it can be tested directly.
-
-### Background
-
-VA-API hardware encoding work for xrdp/xorg-xrdp was started about one year before this test build.
-After that worked reasonably well, the remaining client-side CPU load in `xfreerdp` became visible
-despite hardware decoding. The optimized VAAPI/XShm path was developed incrementally over the last
-few months and has been used continuously during daily work sessions of up to 14 hours on the test
-system above.
+FreeRDP is a free implementation of the Remote Desktop Protocol (RDP), released under the Apache license.
+Enjoy the freedom of using your software wherever you want, the way you want it, in a world where
+interoperability can finally liberate your computing experience.
 
 ## Code Quality Status
 
