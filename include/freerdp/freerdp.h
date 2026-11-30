@@ -429,7 +429,8 @@ extern "C"
 		ALIGN64 rdpStreamDumpContext* dump; /* 64 */
 		ALIGN64 wLog* log;                  /* 65 */
 
-		UINT64 paddingD[96 - 66];  /* 66 */
+		ALIGN64 const char* x11DisplayName; /* 66 borrowed from the client's open X display */
+		UINT64 paddingD[96 - 67];  /* 67 */
 		UINT64 paddingE[128 - 96]; /* 96 */
 	};
 

@@ -524,7 +524,8 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
 			return ERROR_NOT_ENOUGH_MEMORY;
 		}
 
-		if (!freerdp_av1_context_reset(surface->av1, surface->mappedWidth, surface->mappedHeight))
+		if (!freerdp_av1_context_reset_ex(surface->av1, surface->mappedWidth, surface->mappedHeight,
+		                                  gdi->context->x11DisplayName))
 			return ERROR_INTERNAL_ERROR;
 	}
 

@@ -1732,6 +1732,7 @@ void xf_teardown_x11(xfContext* xfc)
 
 	if (xfc->display)
 	{
+		xfc->common.context.x11DisplayName = nullptr;
 		LogDynAndXCloseDisplay(xfc->log, xfc->display);
 		xfc->display = nullptr;
 	}
@@ -1788,6 +1789,7 @@ BOOL xf_setup_x11(xfContext* xfc)
 		WLog_ERR(TAG, "Please check that the $DISPLAY environment variable is properly set.");
 		goto fail;
 	}
+	xfc->common.context.x11DisplayName = DisplayString(xfc->display);
 	if (xfc->debug)
 	{
 		WLog_INFO(TAG, "Enabling X11 debug mode.");

@@ -85,6 +85,7 @@ static inline char* av1_error_string(char* errbuf, size_t errbuf_size, int errnu
 typedef enum
 {
 	AV1_BACKEND_SOFTWARE,
+	AV1_BACKEND_UNPROBED,
 	AV1_BACKEND_LIBVA,
 	AV1_BACKEND_FAILED_TO_SOFTWARE
 } AV1_BACKEND;
@@ -465,7 +466,7 @@ static BOOL freerdp_av1_vaapi_validate_profile(FREERDP_AV1_CONTEXT* av1, const B
 	return TRUE;
 }
 
-static BOOL freerdp_av1_try_init_vaapi_decoder(FREERDP_AV1_CONTEXT* av1)
+static BOOL freerdp_av1_try_init_vaapi_decoder(FREERDP_AV1_CONTEXT* av1, const char* device)
 {
 	WINPR_ASSERT(av1);
 
@@ -485,8 +486,8 @@ static BOOL freerdp_av1_try_init_vaapi_decoder(FREERDP_AV1_CONTEXT* av1)
 		return FALSE;
 	}
 
-	const int status =
-	    av_hwdevice_ctx_create(&av1->hwctx, AV_HWDEVICE_TYPE_VAAPI, VAAPI_DEVICE, nullptr, 0);
+	const int status = av_hwdevice_ctx_create(&av1->hwctx, AV_HWDEVICE_TYPE_VAAPI,
+	                                          device ? device : VAAPI_DEVICE, nullptr, 0);
 	if (status < 0)
 	{
 		freerdp_av1_vaapi_log_fallback(av1, av_err2str(status));
@@ -1497,8 +1498,13 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 #endif
 }
 
-BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 height)
+BOOL freerdp_av1_context_reset_ex(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 height,
+                                  WINPR_ATTR_UNUSED const char* device)
 {
+#if defined(WITH_LIBVA_AV1_DECODE)
+	if (av1->backend == AV1_BACKEND_UNPROBED && !freerdp_av1_try_init_vaapi_decoder(av1, device))
+		av1->backend = AV1_BACKEND_FAILED_TO_SOFTWARE;
+#endif
 	if (av1->encoder)
 	{
 #if defined(WITH_LIBAOM)
@@ -1671,8 +1677,7 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
 	else
 	{
 #if defined(WITH_LIBVA_AV1_DECODE)
-		if (freerdp_av1_try_init_vaapi_decoder(ctx))
-			return ctx;
+		ctx->backend = AV1_BACKEND_UNPROBED;
 #endif
 #if defined(WITH_LIBAOM) && !defined(WITH_DAV1D)
 		if (!freerdp_av1_init_aom_decoder(ctx))
@@ -1738,8 +1743,9 @@ INT32 freerdp_av1_decompress(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
 	return -1;
 }
 
-BOOL freerdp_av1_context_reset(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
-                               WINPR_ATTR_UNUSED UINT32 width, WINPR_ATTR_UNUSED UINT32 height)
+BOOL freerdp_av1_context_reset_ex(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
+                                  WINPR_ATTR_UNUSED UINT32 width, WINPR_ATTR_UNUSED UINT32 height,
+                                  WINPR_ATTR_UNUSED const char* device)
 {
 	WINPR_ASSERT(av1);
 	WLog_Print(av1->log, WLOG_WARN,
@@ -1763,3 +1769,8 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
 	return ctx;
 }
 #endif
+
+BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 height)
+{
+	return freerdp_av1_context_reset_ex(av1, width, height, nullptr);
+}

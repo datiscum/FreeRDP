@@ -79,6 +79,11 @@ extern "C"
 	FREERDP_API BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width,
 	                                           UINT32 height);
 
+	/** The VAAPI device (X display name or DRM node) is used only on the first decoder reset. */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL freerdp_av1_context_reset_ex(FREERDP_AV1_CONTEXT* av1, UINT32 width,
+	                                              UINT32 height, const char* device);
+
 	FREERDP_API void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1);
 
 	/** @brief create a new encoder/decoder instance for AV1 streams
