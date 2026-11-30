@@ -56,7 +56,7 @@ fields during repaint.
 The native audio path uses libopus for Opus and FAAD2 for AAC playback when built with
 `WITH_DSP_FFMPEG=OFF`, `WITH_OPUS=ON`, and `WITH_FAAD2=ON`. Codec state is reset on format changes,
 and mono AAC is delivered as mono even when FAAD2 expands it to stereo. The playback queue avoids
-dropping blocks at up to 200 ms of projected backlog, drops only quiet blocks above 200 ms and up
+dropping blocks at up to 150 ms of projected backlog, drops only quiet blocks above 150 ms and up
 to 400 ms, and can drop any block above 400 ms to limit accumulated audio delay.
 
 Use `/sound:sys:pulse,format:0x704F,rate:48000` for Opus or `/sound:sys:pulse,format:0xA106` for

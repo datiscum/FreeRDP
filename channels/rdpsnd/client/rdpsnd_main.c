@@ -53,7 +53,8 @@
 #include "rdpsnd_main.h"
 
 #define RDPSND_LOCAL_JITTER_BUFFER_MS 100U
-#define RDPSND_KEEP_BACKLOG_MS 200U
+#define RDPSND_KEEP_BACKLOG_MS 150U
+#define RDPSND_MIN_PROBLEM_THRESHOLD_MS 200U
 #define RDPSND_SOFT_DROP_BACKLOG_MS 400U
 #define RDPSND_QUIET_8BIT_PEAK 4U
 #define RDPSND_QUIET_8BIT_AVG 1U
@@ -517,7 +518,7 @@ static UINT32 rdpsnd_audio_problem_threshold_ms(const rdpsndPlugin* rdpsnd)
 {
 	const UINT32 latency = rdpsnd_effective_latency_ms(rdpsnd);
 
-	return (latency > RDPSND_KEEP_BACKLOG_MS) ? latency : RDPSND_KEEP_BACKLOG_MS;
+	return (latency > RDPSND_MIN_PROBLEM_THRESHOLD_MS) ? latency : RDPSND_MIN_PROBLEM_THRESHOLD_MS;
 }
 
 static void rdpsnd_log_wave_gap_if_needed(rdpsndPlugin* rdpsnd, const AUDIO_FORMAT* format,
