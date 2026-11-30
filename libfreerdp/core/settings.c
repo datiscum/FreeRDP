@@ -1351,7 +1351,7 @@ rdpSettings* freerdp_settings_new(DWORD flags)
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxH264, FALSE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxCodecAV1, TRUE) ||
-	    !freerdp_settings_set_uint32(settings, FreeRDP_GfxCodecAV1Profile, 1) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_GfxCodecAV1Profile, 0) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxCodecAV2, TRUE) ||
 	    !freerdp_settings_set_uint32(settings, FreeRDP_GfxCodecAV2Profile, 1) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_GfxSendQoeAck, FALSE) ||

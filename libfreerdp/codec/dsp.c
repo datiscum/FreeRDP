@@ -869,7 +869,9 @@ static BOOL freerdp_dsp_decode_faad(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 		if (err != 0)
 			return FALSE;
 
-		if (channels != context->common.format.nChannels)
+		/* FAAD2 builds with parametric stereo support also expand ordinary mono AAC. */
+		if ((channels != context->common.format.nChannels) &&
+		    !((channels == 2) && (context->common.format.nChannels == 1)))
 			return FALSE;
 
 		if (samplerate != context->common.format.nSamplesPerSec)
@@ -913,7 +915,18 @@ static BOOL freerdp_dsp_decode_faad(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 		if (info.samples == 0)
 			continue;
 
-		Stream_Seek(out, info.samples * context->common.format.wBitsPerSample / 8);
+		if ((info.channels == 2) && (context->common.format.nChannels == 1))
+		{
+			const BYTE* decoded = sample_buffer;
+			for (size_t x = 0; x < info.samples / 2; x++)
+			{
+				const INT32 left = read_int16(&decoded[4 * x]);
+				const INT32 right = read_int16(&decoded[4 * x + 2]);
+				Stream_Write_INT16(out, (INT16)((left + right) / 2));
+			}
+		}
+		else
+			Stream_Seek(out, info.samples * context->common.format.wBitsPerSample / 8);
 	}
 
 	return TRUE;
@@ -1429,17 +1442,6 @@ FREERDP_DSP_CONTEXT* freerdp_dsp_context_new(BOOL encoder)
 	}
 
 #endif
-#if defined(WITH_FAAD2)
-
-	if (!encoder)
-	{
-		context->faad = NeAACDecOpen();
-
-		if (!context->faad)
-			goto fail;
-	}
-
-#endif
 	return context;
 fail:
 	freerdp_dsp_context_free(context);
@@ -1891,10 +1893,17 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 #endif
 #if defined(WITH_FAAD2)
 	context->faadSetup = FALSE;
+	if (!context->common.encoder && (targetFormat->wFormatTag == WAVE_FORMAT_AAC_MS))
+	{
+		NeAACDecClose(context->faad);
+		context->faad = NeAACDecOpen();
+		if (!context->faad)
+			return FALSE;
+	}
 #endif
 #if defined(WITH_FAAC)
 
-	if (context->common.encoder)
+	if (context->common.encoder && (targetFormat->wFormatTag == WAVE_FORMAT_AAC_MS))
 	{
 		faacEncConfigurationPtr cfg = nullptr;
 

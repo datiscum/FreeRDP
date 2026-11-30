@@ -32,13 +32,17 @@
 
 #include "h264.h"
 
-#ifdef WITH_FFMPEG_HWACCEL
+#if defined(WITH_FFMPEG_HWACCEL)
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(55, 9, 0)
 #include <libavutil/hwcontext.h>
+#if defined(WITH_VAAPI)
+#include <libavutil/hwcontext_vaapi.h>
+#endif
 #else
 #pragma warning You have asked for VA - API decoding, \
     but your version of libavutil is too old !Disabling.
 #undef WITH_FFMPEG_HWACCEL
+#undef WITH_VAAPI
 #endif
 #endif
 
@@ -645,7 +649,9 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	WINPR_ASSERT(packet);
 	av_init_packet(packet);
 #else
-	packet = av_packet_alloc();
+	if (!sys->packet)
+		sys->packet = av_packet_alloc();
+	packet = sys->packet;
 #endif
 	if (!packet)
 	{
@@ -653,6 +659,7 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		goto fail;
 	}
 
+	av_packet_unref(packet);
 	cnv.cpv = pSrcData;
 	packet->data = cnv.pv;
 	packet->size = (int)MIN(SrcSize, INT32_MAX);
@@ -671,7 +678,7 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	sys->videoFrame->format = h264->hevc444 ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_YUV420P;
 
 #if defined(WITH_FFMPEG_HWACCEL)
-	status = avcodec_receive_frame(sys->codecDecoderContext, (sys->useHwDecoder && sys->hwctx)
+	status = avcodec_receive_frame(sys->codecDecoderContext, sys->hwctx
 	                                                             ? sys->hwVideoFrame
 	                                                             : sys->videoFrame);
 #else
@@ -702,8 +709,21 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 
 #if defined(WITH_FFMPEG_HWACCEL)
 
-	if (sys->hwctx)
+	if (sys->hwctx && (sys->hwVideoFrame->format != sys->hw_pix_fmt))
 	{
+		/* get_format can select software after the hardware device was created. */
+		av_frame_unref(sys->videoFrame);
+		av_frame_move_ref(sys->videoFrame, sys->hwVideoFrame);
+	}
+	else if (sys->hwctx)
+	{
+		if (gotFrame && h264->skipHwDownload &&
+		    (sys->hwVideoFrame->format == AV_PIX_FMT_VAAPI))
+		{
+			rc = 1;
+			goto fail;
+		}
+
 		AVFrame* target = sys->videoFrame;
 		if (sys->hwFrameSupportsNativeFormat < 0)
 		{
@@ -816,13 +836,48 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		rc = -2;
 
 fail:
-#if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 133, 100)
-	av_packet_unref(packet);
-#else
-	av_packet_free(&packet);
-#endif
+	if (packet)
+		av_packet_unref(packet);
 
 	return rc;
+}
+
+static BOOL libavcodec_get_vaapi_surface(H264_CONTEXT* WINPR_RESTRICT h264,
+                                         H264_VAAPI_SURFACE* surface)
+{
+#ifdef WITH_VAAPI
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(surface);
+
+	H264_CONTEXT_LIBAVCODEC* sys = (H264_CONTEXT_LIBAVCODEC*)h264->pSystemData;
+	if (!sys || !sys->hwctx || !sys->hwVideoFrame)
+		return FALSE;
+
+	if (sys->hw_pix_fmt != AV_PIX_FMT_VAAPI)
+		return FALSE;
+
+	if (sys->hwVideoFrame->format != AV_PIX_FMT_VAAPI)
+		return FALSE;
+
+	if (!sys->hwVideoFrame->hw_frames_ctx)
+		return FALSE;
+
+	AVHWFramesContext* frames =
+	    (AVHWFramesContext*)sys->hwVideoFrame->hw_frames_ctx->data;
+	if (!frames || !frames->device_ctx || !frames->device_ctx->hwctx)
+		return FALSE;
+
+	AVVAAPIDeviceContext* vaapi = (AVVAAPIDeviceContext*)frames->device_ctx->hwctx;
+	surface->display = vaapi->display;
+	surface->surface = (UINT32)(uintptr_t)sys->hwVideoFrame->data[3];
+	surface->width = (UINT32)MAX(0, sys->hwVideoFrame->width);
+	surface->height = (UINT32)MAX(0, sys->hwVideoFrame->height);
+	return surface->display && (surface->surface != UINT32_MAX);
+#else
+	WINPR_UNUSED(h264);
+	WINPR_UNUSED(surface);
+	return FALSE;
+#endif
 }
 
 static int libavcodec_compress(H264_CONTEXT* WINPR_RESTRICT h264,
@@ -998,6 +1053,9 @@ static void libavcodec_uninit(H264_CONTEXT* h264)
 	if (!sys)
 		return;
 
+	h264->skipHwDownload = FALSE;
+	h264->hwOutputAvailable = FALSE;
+
 	if (sys->packet)
 	{
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 133, 100)
@@ -1094,11 +1152,11 @@ static const char* vaapi_vendor(H264_CONTEXT_LIBAVCODEC* sys)
 
 	const char* vendor = "UNKNOWN";
 #if defined(WITH_VAAPI)
-	if (!hwctx)
+	if (!sys->hwctx)
 		return vendor;
 
-	const AVHWDeviceContext* devctx = (const AVHWDeviceContext*)hwctx->data;
-	if (!devctx)
+	const AVHWDeviceContext* devctx = (const AVHWDeviceContext*)sys->hwctx->data;
+	if (!devctx || (devctx->type != AV_HWDEVICE_TYPE_VAAPI))
 		return vendor;
 
 	const AVVAAPIDeviceContext* ctx = devctx->hwctx;
@@ -1131,6 +1189,7 @@ static enum AVPixelFormat libavcodec_get_format(struct AVCodecContext* ctx,
 		           "Hardware decoder does not support %dx%d, falling back to software",
 		           ctx->coded_width, ctx->coded_height);
 		sys->useHwDecoder = FALSE;
+		h264->hwOutputAvailable = FALSE;
 		av_buffer_unref(&ctx->hw_device_ctx);
 		for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; p++)
 		{
@@ -1365,14 +1424,14 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 	WINPR_ASSERT(h264);
 	H264_CONTEXT_LIBAVCODEC* sys =
 	    (H264_CONTEXT_LIBAVCODEC*)calloc(1, sizeof(H264_CONTEXT_LIBAVCODEC));
+	h264->hwOutputAvailable = FALSE;
 
 	if (!sys)
 		goto EXCEPTION;
 
+	h264->pSystemData = (void*)sys;
 	if (!load_config(sys, h264->hwAccel > 0, h264->log))
 		goto EXCEPTION;
-
-	h264->pSystemData = (void*)sys;
 
 	const enum AVCodecID codecId =
 	    (h264->hevc || h264->hevc444) ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
@@ -1427,10 +1486,31 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 		{
 			sys->hwFrameSupportsNativeFormat = -1;
 			enum AVHWDeviceType type = sys->type;
+			if (h264->vaapiDisplay && (type != AV_HWDEVICE_TYPE_VAAPI))
+				goto fail_hwdevice_create;
 			if (!sys->hwctx)
 			{
-				int ret =
-				    av_hwdevice_ctx_create(&sys->hwctx, type, get_hwctx_device(sys), nullptr, 0);
+				int ret = 0;
+#ifdef WITH_VAAPI
+				if (h264->vaapiDisplay)
+				{
+					sys->hwctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VAAPI);
+					if (!sys->hwctx)
+						ret = AVERROR(ENOMEM);
+					else
+					{
+						AVHWDeviceContext* device = (AVHWDeviceContext*)sys->hwctx->data;
+						AVVAAPIDeviceContext* vaapi = (AVVAAPIDeviceContext*)device->hwctx;
+						vaapi->display = h264->vaapiDisplay;
+						ret = av_hwdevice_ctx_init(sys->hwctx);
+					}
+				}
+				else
+#endif
+				{
+					ret = av_hwdevice_ctx_create(&sys->hwctx, type, get_hwctx_device(sys),
+					                             nullptr, 0);
+				}
 
 				if (ret < 0)
 				{
@@ -1438,9 +1518,15 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 					           "Could not initialize hardware decoder for %s, falling back to "
 					           "software: %s",
 					           get_hwctx_device(sys), av_err2str(ret));
-					sys->hwctx = nullptr;
+					av_buffer_unref(&sys->hwctx);
 					goto fail_hwdevice_create;
 				}
+			}
+			if (h264->vaapiDisplay && (h264->width > 0) && (h264->height > 0) &&
+			    !hwctx_supports_dimensions(sys, h264->width, h264->height))
+			{
+				av_buffer_unref(&sys->hwctx);
+				goto fail_hwdevice_create;
 			}
 			WLog_Print(h264->log, WLOG_INFO, "Using %s [%s|%s] for accelerated %s decoding",
 			           av_hwdevice_get_type_name(type), get_hwctx_device(sys), vaapi_vendor(sys),
@@ -1448,6 +1534,7 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 
 			sys->codecDecoderContext->get_format = libavcodec_get_format;
 			sys->hw_pix_fmt = get_hwctx_image_format(sys, h264->log);
+			h264->hwOutputAvailable = (sys->hw_pix_fmt == AV_PIX_FMT_VAAPI);
 
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(57, 80, 100)
 		sys->codecDecoderContext->hw_device_ctx = av_buffer_ref(sys->hwctx);
@@ -1549,10 +1636,13 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 	sys->videoFrame->pts = 0;
 	return TRUE;
 EXCEPTION:
+	h264->skipHwDownload = FALSE;
+	h264->hwOutputAvailable = FALSE;
 	libavcodec_uninit(h264);
 	return FALSE;
 }
 
 const H264_CONTEXT_SUBSYSTEM g_Subsystem_libavcodec = { "libavcodec", libavcodec_init,
 	                                                    libavcodec_uninit, libavcodec_decompress,
-	                                                    libavcodec_compress };
+	                                                    libavcodec_compress,
+	                                                    libavcodec_get_vaapi_surface };

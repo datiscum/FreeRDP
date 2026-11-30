@@ -148,6 +148,10 @@ cmake_dependent_option(WITH_RDPEUDP_SERVER "[experimental] Server UDP multitrans
 option(WITH_FFMPEG "Enable FFMPEG for audio/video encoding/decoding" ON)
 cmake_dependent_option(WITH_DSP_FFMPEG "Use FFMPEG for audio encoding/decoding" ON "WITH_FFMPEG" OFF)
 cmake_dependent_option(WITH_VIDEO_FFMPEG "Use FFMPEG for video encoding/decoding" ON "WITH_FFMPEG" OFF)
+cmake_dependent_option(
+  WITH_LIBVA_AV1_DECODE "[experimental] Use FFmpeg VAAPI hardware AV1 decoding with software fallback" ON
+  "WITH_VIDEO_FFMPEG;WITH_VAAPI;WITH_GFX_AV1" OFF
+)
 
 if(WITH_VIDEOTOOLBOX OR WITH_VAAPI OR WITH_VAAPI_H264_ENCODING)
   message(
@@ -159,6 +163,11 @@ endif()
 cmake_dependent_option(
   WITH_FFMPEG_HWACCEL "[experimental] Use FFMPEG hardware acceleration" OFF "WITH_VIDEO_FFMPEG" OFF
 )
+
+if(WITH_LIBVA_AV1_DECODE)
+  include(WarnExperimental)
+  warn_experimental("LibVA AV1 decoding" "-DWITH_LIBVA_AV1_DECODE=OFF")
+endif()
 
 option(WITH_CAIRO "Use CAIRO image library for screen resizing" OFF)
 option(WITH_SWSCALE "Use SWScale image library for screen resizing" ON)
